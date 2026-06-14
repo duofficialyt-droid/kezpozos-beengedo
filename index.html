@@ -10,24 +10,38 @@
             text-align: center;
             background-color: #222;
             color: white;
-            margin-top: 50px;
+            margin-top: 30px;
+            padding: 10px;
         }
         button {
-            padding: 15px 30px;
-            font-size: 18px;
+            padding: 15px 25px;
+            font-size: 16px;
             cursor: pointer;
-            background-color: #4CAF50;
             color: white;
             border: none;
             border-radius: 5px;
-            margin-bottom: 20px;
+            margin: 5px;
+            font-weight: bold;
         }
-        #webcam-container canvas {
+        #start-btn { background-color: #4CAF50; }
+        #switch-btn { background-color: #2196F3; }
+        
+        #video-container {
+            margin-top: 15px;
+        }
+        #webcam {
             border: 3px solid #555;
             border-radius: 10px;
+            background-color: #000;
+            /* Mobilbarát méretezés */
+            width: 100%;
+            max-width: 400px;
+            height: auto;
+            aspect-ratio: 1 / 1;
+            object-fit: cover;
         }
         #status-text {
-            font-size: 24px;
+            font-size: 22px;
             margin-top: 20px;
             font-weight: bold;
         }
@@ -36,9 +50,13 @@
 <body>
 
     <h1>Kézpózos Beengedőrendszer</h1>
-    <button type="button" onclick="init()">Kamera Indítása</button>
+    <button type="button" id="start-btn" onclick="init()">Kamera Indítása</button>
+    <button type="button" id="switch-btn" onclick="switchCamera()" style="display:none;">Kamera Váltása 🔄</button>
     
-    <div id="webcam-container"></div>
+    <div id="video-container">
+        <video id="webcam" autoplay playsinline></video>
+    </div>
+    
     <div id="status-text">Várakozás a kamerára...</div>
 
     <audio id="audio-granted" src="engedelyezve.mp3"></audio>
@@ -48,96 +66,134 @@
     <script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@latest/dist/teachablemachine-image.min.js"></script>
 
     <script>
-        // A te egyedi Teachable Machine modelled linkje
         const URL = "https://teachablemachine.withgoogle.com/models/bPimw2I-4/";
 
-        let model, webcam, maxPredictions;
+        let model, maxPredictions;
+        let localStream = null;
+        let isPlaying = false;
         
-        // IDŐZÍTÉSI VÁLTOZÓK AZ ÁTTŰNÉSHEZ
-        let currentStatus = "Ures";       // Az aktuálisan rögzített állapot
-        let lastSwitchTime = 0;           // Mikor váltottunk utoljára állapotot
-        const HANG_VEDELMI_IDO = 1000;    // Védelmi idő ezredmásodpercben (1000 ms = 1 másodperc)
+        // "user" = szelfikamera, "environment" = hátlapi kamera
+        let currentFacingMode = "user"; 
+        
+        let currentStatus = "Ures";       
+        let lastSwitchTime = 0;           
+        const HANG_VEDELMI_IDO = 1000;    
 
         async function init() {
-            const modelURL = URL + "model.json";
-            const metadataURL = URL + "metadata.json";
-
             document.getElementById("status-text").innerText = "Modell betöltése...";
 
-            model = await tmImage.load(modelURL, metadataURL);
+            // Modell betöltése
+            model = await tmImage.load(URL + "model.json", URL + "metadata.json");
             maxPredictions = model.getTotalClasses();
 
-            const flip = true; 
-            webcam = new tmImage.Webcam(400, 400, flip);
-            await webcam.setup(); 
-            await webcam.play();
-            window.requestAnimationFrame(loop);
+            // Kamera indítása
+            await startCamera();
+            
+            // Gombok kezelése
+            document.getElementById("start-btn").style.display = "none";
+            document.getElementById("switch-btn").style.display = "inline-block";
+            document.getElementById("status-text").innerText = "Rendszer aktív. Mutass egy pózt!";
+            
+            if (!isPlaying) {
+                isPlaying = true;
+                window.requestAnimationFrame(loop);
+            }
+        }
 
-            document.getElementById("webcam-container").appendChild(webcam.canvas);
+        // Ez a funkció felelős a kamera elindításáért és leállításáért váltáskor
+        async function startCamera() {
+            if (localStream) {
+                localStream.getTracks().forEach(track => track.stop());
+            }
+
+            const constraints = {
+                video: { 
+                    facingMode: currentFacingMode,
+                    width: { ideal: 400 },
+                    height: { ideal: 400 }
+                },
+                audio: false
+            };
+
+            try {
+                localStream = await navigator.mediaDevices.getUserMedia(constraints);
+                const video = document.getElementById("webcam");
+                video.srcObject = localStream;
+
+                // Trükk: A szelfikamerát tükrözzük, hogy természetes legyen, a hátlapit viszont NEM szabad tükrözni
+                if (currentFacingMode === "user") {
+                    video.style.transform = "scaleX(-1)";
+                } else {
+                    video.style.transform = "scaleX(1)";
+                }
+            } catch (err) {
+                console.error("Hiba a kamera indításakor: ", err);
+                alert("Nem sikerült elérni a kamerát. Ellenőrizd a jogosultságokat!");
+            }
+        }
+
+        // Kamera váltó gomb funkciója
+        async function switchCamera() {
+            currentFacingMode = (currentFacingMode === "user") ? "environment" : "user";
+            document.getElementById("status-text").innerText = "Kamera váltása...";
+            await startCamera();
             document.getElementById("status-text").innerText = "Rendszer aktív. Mutass egy pózt!";
         }
 
         async function loop() {
-            webcam.update();
-            await predict();
-            window.requestAnimationFrame(loop);
+            if (isPlaying) {
+                await predict();
+                window.requestAnimationFrame(loop);
+            }
         }
 
         async function predict() {
-            const prediction = await model.predict(webcam.canvas);
+            const video = document.getElementById("webcam");
             
-            let highestProb = 0;
-            let bestClass = "";
-
-            for (let i = 0; i < maxPredictions; i++) {
-                if (prediction[i].probability > highestProb) {
-                    highestProb = prediction[i].probability;
-                    bestClass = prediction[i].className;
-                }
-            }
-
-            const audioGranted = document.getElementById("audio-granted");
-            const audioDenied = document.getElementById("audio-denied");
-            const now = Date.now();
-
-            // Ha a gép biztos a dolgában (85%+)
-            if (highestProb > 0.85) {
+            // Csak akkor jósolunk, ha a videóból már jönnek az adatok
+            if (video.readyState === video.HAVE_ENOUGH_DATA) {
+                const prediction = await model.predict(video);
                 
-                // CSAK AKKOR VÁLTUNK ÁLLAPOTOT, ha a felismert póz eltér a jelenlegitől ÉS lejárt a védelmi idő
-                if (bestClass !== currentStatus && (now - lastSwitchTime > HANG_VEDELMI_IDO)) {
-                    currentStatus = bestClass;
-                    lastSwitchTime = now;
+                let highestProb = 0;
+                let bestClass = "";
 
-                    // Váltáskor minden futó hangot azonnal tisztára törlünk, hogy ne csússzanak egymásra
+                for (let i = 0; i < maxPredictions; i++) {
+                    if (prediction[i].probability > highestProb) {
+                        highestProb = prediction[i].probability;
+                        bestClass = prediction[i].className;
+                    }
+                }
+
+                const audioGranted = document.getElementById("audio-granted");
+                const audioDenied = document.getElementById("audio-denied");
+                const now = Date.now();
+
+                if (highestProb > 0.85) {
+                    if (bestClass !== currentStatus && (now - lastSwitchTime > HANG_VEDELMI_IDO)) {
+                        currentStatus = bestClass;
+                        lastSwitchTime = now;
+
+                        audioGranted.pause(); audioGranted.currentTime = 0;
+                        audioDenied.pause();  audioDenied.currentTime = 0;
+                    }
+                }
+
+                if (currentStatus === "Engedelyezve") {
+                    document.getElementById("status-text").innerText = "Belépés engedélyezve!";
+                    document.getElementById("status-text").style.color = "#4CAF50";
+                    if (audioGranted.paused) audioGranted.play();
+                } 
+                else if (currentStatus === "Megtagadva") {
+                    document.getElementById("status-text").innerText = "Belépés megtagadva!";
+                    document.getElementById("status-text").style.color = "#F44336";
+                    if (audioDenied.paused) audioDenied.play();
+                } 
+                else if (currentStatus === "Ures") {
+                    document.getElementById("status-text").innerText = "Rendszer aktív. Mutass egy pózt!";
+                    document.getElementById("status-text").style.color = "white";
                     audioGranted.pause(); audioGranted.currentTime = 0;
                     audioDenied.pause();  audioDenied.currentTime = 0;
                 }
-            }
-
-            // A rögzített állapot alapján játsszuk le a hangokat folyamatosan (loopolva)
-            if (currentStatus === "Engedelyezve") {
-                document.getElementById("status-text").innerText = "Belépés engedélyezve!";
-                document.getElementById("status-text").style.color = "#4CAF50";
-                
-                if (audioGranted.paused) {
-                    audioGranted.play();
-                }
-            } 
-            else if (currentStatus === "Megtagadva") {
-                document.getElementById("status-text").innerText = "Belépés megtagadva!";
-                document.getElementById("status-text").style.color = "#F44336";
-                
-                if (audioDenied.paused) {
-                    audioDenied.play();
-                }
-            } 
-            else if (currentStatus === "Ures") {
-                document.getElementById("status-text").innerText = "Rendszer aktív. Mutass egy pózt!";
-                document.getElementById("status-text").style.color = "white";
-                
-                // Ha üres a kép, akkor ne szóljon semmi
-                audioGranted.pause(); audioGranted.currentTime = 0;
-                audioDenied.pause();  audioDenied.currentTime = 0;
             }
         }
     </script>
